@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}发布 {{ p.publish_no }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>发布号 {{ p.publish_no }}</h2>
+  <table class="kv">
+    <tr><th>发布时间(UTC)</th><td>{{ p.created_at }}</td></tr>
+    <tr><th>候选数</th><td>{{ p.n_items }}</td></tr>
+  </table>
+  <p class="hint">本页为发布时刻的名单快照；后续核查 / 撤回不影响此处内容。点击组编号可查当时的原始观测。</p>
+</section>
+
+<section class="card">
+  <h2>当时的入选名单</h2>
+  {% if items %}
+  <table>
+    <tr><th>组编号</th><th>批次数</th><th>观测数</th><th>星等极差</th><th>当前状态</th><th></th></tr>
+    {% for it in items %}
+    <tr>
+      <td>G{{ '%04d' % it.group_no }}</td>
+      <td>{{ it.n_batches }}</td>
+      <td>{{ it.n_obs }}</td>
+      <td>{{ '%.4f' | format(it.mag_range) }}</td>
+      <td>{{ '仍在现行名单' if it.group_active else '已失效（历史）' }}</td>
+      <td><a href="/groups/{{ it.group_id }}">当时的原始观测</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">发布时现行名单为空。</p>{% endif %}
+</section>
+<p><a href="/">← 返回首页</a></p>
+{% endblock %}

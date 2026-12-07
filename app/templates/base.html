@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}巡天复测候选管理{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1><a href="/">巡天复测候选管理</a></h1>
+  <p class="sub">同一天区多批测光 → 跨批归组 → 入选名单 → 编号发布</p>
+</header>
+{% if msg %}<div class="flash ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="flash err">{{ err }}</div>{% endif %}
+<main>
+{% block content %}{% endblock %}
+</main>
+<footer>FastAPI + SQLite · 数据文件见环境变量 SKY_DB_PATH</footer>
+</body>
+</html>

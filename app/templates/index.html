@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="grid">
+  <section class="card">
+    <h2>① 按批上传 CSV</h2>
+    <form method="post" action="/batches" enctype="multipart/form-data">
+      <label>批次名称 <input type="text" name="name" placeholder="留空取文件名"></label>
+      <label>CSV 文件 <input type="file" name="file" accept=".csv,text/csv" required></label>
+      <button type="submit">上传</button>
+    </form>
+    <p class="hint">每行：x, y, obs_time, mag, qc。缺字段或批内坐标重复 → 整批退回；新批次在下次核查时纳入。</p>
+  </section>
+
+  <section class="card">
+    <h2>② 运行核查</h2>
+    <form method="post" action="/review">
+      <label>匹配半径 <input type="number" step="any" min="0" name="radius" value="{{ defaults.radius }}" required></label>
+      <label>星等差阈值 <input type="number" step="any" min="0" name="mag_threshold" value="{{ defaults.mag_threshold }}" required></label>
+      <button type="submit">运行核查</button>
+    </form>
+    <p class="hint">距离 ≤ 半径的跨批观测直接相连，间接相连归为一组；≥3 批、无冲突、质检全合格且星等极差达标的组入选。</p>
+  </section>
+</div>
+
+<section class="card">
+  <h2>批次（{{ batches|length }}）</h2>
+  {% if batches %}
+  <table>
+    <tr><th>ID</th><th>名称</th><th>文件</th><th>行数</th><th>状态</th><th>上传时间(UTC)</th><th>操作</th></tr>
+    {% for b in batches %}
+    <tr class="{{ 'muted' if b.status != 'active' }}">
+      <td>{{ b.id }}</td>
+      <td>{{ b.name }}</td>
+      <td>{{ b.filename or '—' }}</td>
+      <td>{{ b.n_rows }}</td>
+      <td>{{ '已撤回' if b.status == 'withdrawn' else '在用' }}</td>
+      <td>{{ b.uploaded_at }}</td>
+      <td>
+        {% if b.status == 'active' %}
+        <form method="post" action="/batches/{{ b.id }}/withdraw"
+              onsubmit="return confirm('确认撤回批次「{{ b.name }}」？将按原参数只重算该批原来所在的各组。');">
+          <button type="submit" class="danger">撤回</button>
+        </form>
+        {% else %}—{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">还没有批次，请先上传 CSV。</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>现行名单（入选候选 {{ selected|length }} 个）</h2>
+  {% if selected %}
+  <table>
+    <tr><th>组编号</th><th>批次数</th><th>观测数</th><th>星等极差</th><th>匹配半径</th><th>阈值</th><th></th></tr>
+    {% for g in selected %}
+    <tr>
+      <td>G{{ '%04d' % g.group_no }}</td>
+      <td>{{ g.n_batches }}</td>
+      <td>{{ g.n_obs }}</td>
+      <td>{{ '%.4f' | format(g.mag_range) }}</td>
+      <td>{{ g.radius }}</td>
+      <td>{{ g.mag_threshold }}</td>
+      <td><a href="/groups/{{ g.id }}">原始观测</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">暂无入选候选。运行核查后在此更新。</p>{% endif %}
+  <form method="post" action="/publish" class="inline">
+    <button type="submit">③ 编号发布现行名单</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>未入选分组（含冲突，{{ others|length }} 个）</h2>
+  {% if others %}
+  <table>
+    <tr><th>组编号</th><th>批次数</th><th>观测数</th><th>星等极差</th><th>冲突</th><th>未入选原因</th><th></th></tr>
+    {% for g in others %}
+    <tr class="{{ 'conflict' if g.has_conflict }}">
+      <td>G{{ '%04d' % g.group_no }}</td>
+      <td>{{ g.n_batches }}</td>
+      <td>{{ g.n_obs }}</td>
+      <td>{{ '%.4f' | format(g.mag_range) }}</td>
+      <td>{{ '⚠ 同批多次' if g.has_conflict else '—' }}</td>
+      <td>{{ '、'.join(g.reasons) }}</td>
+      <td><a href="/groups/{{ g.id }}">详情</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">暂无。</p>{% endif %}
+</section>
+
+<div class="grid">
+  <section class="card">
+    <h2>发布记录</h2>
+    {% if publications %}
+    <table>
+      <tr><th>发布号</th><th>时间(UTC)</th><th>候选数</th><th></th></tr>
+      {% for p in publications %}
+      <tr>
+        <td>{{ p.publish_no }}</td><td>{{ p.created_at }}</td><td>{{ p.n_items }}</td>
+        <td><a href="/publications/{{ p.publish_no }}">查看快照</a></td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="hint">尚未发布。</p>{% endif %}
+    <form onsubmit="var v=this.no.value.trim(); if(v){location.href='/publications/'+encodeURIComponent(v);} return false;" class="inline">
+      <input type="text" name="no" placeholder="输入发布号，如 PUB-0001" required>
+      <button type="submit">按发布号查询</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>核查 / 撤回记录</h2>
+    {% if reviews %}
+    <h3>核查</h3>
+    <table>
+      <tr><th>#</th><th>时间(UTC)</th><th>半径</th><th>阈值</th></tr>
+      {% for r in reviews %}
+      <tr><td>{{ r.id }}</td><td>{{ r.created_at }}</td><td>{{ r.radius }}</td><td>{{ r.mag_threshold }}</td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+    {% if withdrawals %}
+    <h3>撤回</h3>
+    <table>
+      <tr><th>#</th><th>时间(UTC)</th><th>批次</th></tr>
+      {% for w in withdrawals %}
+      <tr><td>{{ w.id }}</td><td>{{ w.created_at }}</td><td>{{ w.batch_name }}</td></tr>
+      {% endfor %}
+    </table>
+    {% endif %}
+    {% if not reviews and not withdrawals %}<p class="hint">暂无记录。</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

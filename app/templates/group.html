@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}分组 G{{ '%04d' % g.group_no }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>分组 G{{ '%04d' % g.group_no }}
+    {% if g.selected %}<span class="badge ok">入选</span>{% else %}<span class="badge">未入选</span>{% endif %}
+    {% if g.has_conflict %}<span class="badge warn">同批冲突</span>{% endif %}
+    {% if not g.active %}<span class="badge muted">已不在现行名单</span>{% endif %}
+  </h2>
+  <table class="kv">
+    <tr><th>来源</th><td>{{ '核查 #' ~ g.review_id if g.origin == 'review' else '撤回重算（原核查 #' ~ (g.review_id or '—') ~ '）' }}</td></tr>
+    <tr><th>形成参数</th><td>匹配半径 {{ g.radius }}，星等差阈值 {{ g.mag_threshold }}</td></tr>
+    <tr><th>批次数 / 观测数</th><td>{{ g.n_batches }} / {{ g.n_obs }}</td></tr>
+    <tr><th>星等极差</th><td><strong>{{ '%.4f' | format(g.mag_range) }}</strong></td></tr>
+    <tr><th>质检</th><td>{{ '全部合格' if g.all_qc else '存在不合格行' }}</td></tr>
+    {% if reasons %}<tr><th>未入选原因</th><td>{{ '、'.join(reasons) }}</td></tr>{% endif %}
+    {% if not g.active %}<tr><th>失效信息</th><td>{{ g.superseded_at }} · {{ g.superseded_reason }}</td></tr>{% endif %}
+  </table>
+</section>
+
+<section class="card">
+  <h2>原始观测（{{ members|length }} 行）</h2>
+  <table>
+    <tr><th>批次</th><th>行号</th><th>x</th><th>y</th><th>观测时刻</th><th>星等</th><th>质检标记</th></tr>
+    {% for m in members %}
+    <tr class="{{ 'conflict' if m.batch_id in dup_batch_ids }}">
+      <td>{{ m.batch_name }}{{ '（已撤回）' if m.batch_status == 'withdrawn' }}</td>
+      <td>{{ m.row_no }}</td>
+      <td>{{ m.x }}</td>
+      <td>{{ m.y }}</td>
+      <td>{{ m.obs_time }}</td>
+      <td>{{ m.mag }}</td>
+      <td>{{ m.qc }}{{ '' if m.qc_pass else '（不合格）' }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if dup_batch_ids %}<p class="hint">⚠ 高亮行：同一批次在本组内出现多次（冲突）。</p>{% endif %}
+</section>
+<p><a href="/">← 返回首页</a></p>
+{% endblock %}

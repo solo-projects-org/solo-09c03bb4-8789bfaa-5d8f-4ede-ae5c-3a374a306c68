@@ -1,0 +1,51 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0; font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  background: #f4f6fa; color: #1f2937;
+}
+header {
+  background: #1e3a5f; color: #fff; padding: 14px 24px;
+}
+header h1 { margin: 0; font-size: 20px; }
+header a { color: #fff; text-decoration: none; }
+header .sub { margin: 4px 0 0; font-size: 12px; opacity: .8; }
+main { max-width: 1080px; margin: 18px auto; padding: 0 16px; }
+footer { text-align: center; color: #9ca3af; font-size: 12px; padding: 18px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+.card {
+  background: #fff; border: 1px solid #e5e7eb; border-radius: 8px;
+  padding: 14px 18px; margin-bottom: 16px;
+}
+.card h2 { font-size: 16px; margin: 4px 0 12px; }
+.card h3 { font-size: 14px; margin: 10px 0 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; }
+th { background: #f3f4f6; }
+table.kv th { width: 140px; }
+label { display: block; margin: 8px 0; font-size: 13px; }
+input[type=text], input[type=number], input[type=file] {
+  padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 5px; font-size: 13px;
+}
+button {
+  background: #1e3a5f; color: #fff; border: 0; border-radius: 5px;
+  padding: 7px 16px; font-size: 13px; cursor: pointer;
+}
+button:hover { background: #274c77; }
+button.danger { background: #b91c1c; }
+button.danger:hover { background: #dc2626; }
+form.inline { margin-top: 10px; }
+.flash { max-width: 1080px; margin: 12px auto 0; padding: 10px 16px; border-radius: 6px; font-size: 14px; }
+.flash.ok { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+.flash.err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+.hint { color: #6b7280; font-size: 12px; }
+tr.conflict td { background: #fef2f2; }
+tr.muted td { color: #9ca3af; }
+.badge {
+  display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px;
+  background: #e5e7eb; color: #374151; vertical-align: middle;
+}
+.badge.ok { background: #dcfce7; color: #166534; }
+.badge.warn { background: #fee2e2; color: #991b1b; }
+.badge.muted { background: #f3f4f6; color: #6b7280; }
+a { color: #1d4ed8; }
