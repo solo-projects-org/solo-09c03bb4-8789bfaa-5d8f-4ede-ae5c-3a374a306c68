@@ -36,5 +36,53 @@
   </table>
   {% if dup_batch_ids %}<p class="hint">⚠ 高亮行：同一批次在本组内出现多次（冲突）。</p>{% endif %}
 </section>
+
+<section class="card">
+  <h2>未检出极限核对</h2>
+  <p class="hint">
+    选一个<b>在用</b>批次，该批必须没有观测归入本组。把组内观测坐标包围框向四边扩展「余量」后得到核对框；
+    框内或框边若有该批原始观测 → 待核对；无观测且图块铺满全框才给未检出极限。
+    每次核对只使用提交时刻的现行图块集，结果固化保存，之后的换报/撤回不改写历史结果。
+  </p>
+  {% if not g.active %}
+    <p class="hint">本组已不在现行名单，不能发起新的核对；下列为历史核对记录。</p>
+  {% elif eligible_batches %}
+  <form method="post" action="/groups/{{ g.id }}/checks">
+    <label>核对批次
+      <select name="batch_id" required>
+        <option value="">— 选择未归入本组的在用批次 —</option>
+        {% for b in eligible_batches %}
+        <option value="{{ b.id }}">{{ b.name }}（ID {{ b.id }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>余量（向四边扩展，须 &gt; 0） <input type="number" step="any" min="0" name="margin" value="1.0" required></label>
+    <button type="submit">运行核对</button>
+  </form>
+  {% else %}
+    <p class="hint">当前所有在用批次都已有观测归入本组，没有可作未检出核对的批次。</p>
+  {% endif %}
+
+  {% if checks %}
+  <h3>核对记录（{{ checks|length }} 次）</h3>
+  <table>
+    <tr><th>#</th><th>批次</th><th>余量</th><th>核对框</th><th>图块集</th><th>结果</th><th>未检出极限 / 说明</th><th>时间(UTC)</th></tr>
+    {% for c in checks %}
+    {% set status_text = {'limit': '给出未检出极限', 'pending': '待核对', 'no_tiles': '未登记图块', 'gap': '覆盖有缺口'}.get(c.status, c.status) %}
+    <tr class="{{ 'conflict' if c.batch_status == 'withdrawn' }}">
+      <td>#{{ c.id }}</td>
+      <td>{{ c.batch_name }}{{ '（已撤回，结果仅历史）' if c.batch_status == 'withdrawn' }}</td>
+      <td>{{ '%g' % c.margin }}</td>
+      <td>x∈[{{ '%g' % c.box_x_min }}, {{ '%g' % c.box_x_max }}]<br>y∈[{{ '%g' % c.box_y_min }}, {{ '%g' % c.box_y_max }}]</td>
+      <td>{{ ('#' ~ c.tile_set_id) if c.tile_set_id else '—' }}{% if c.tile_set_tiles is not none %}（{{ c.tile_set_tiles }} 块）{% endif %}</td>
+      <td><span class="badge {{ 'ok' if c.status == 'limit' else 'warn' if c.status in ('pending', 'gap') else '' }}">{{ status_text }}</span></td>
+      <td>{% if c.status == 'limit' %}<strong>{{ '%.6g' % c.limiting_mag }}</strong>{% else %}{{ c.detail }}{% endif %}</td>
+      <td>{{ c.created_at }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="hint">本组还没有核对记录。</p>{% endif %}
+</section>
+
 <p><a href="/">← 返回首页</a></p>
 {% endblock %}

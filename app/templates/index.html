@@ -23,6 +23,58 @@
 </div>
 
 <section class="card">
+  <h2>图块换报（当前图块集：{% if current_tile_set %}#{{ current_tile_set.id }}（{{ current_tile_set.n_tiles }} 块 / {{ current_tile_set.n_batches }} 批）{% else %}尚未登记{% endif %}）</h2>
+  <p class="hint">
+    每行一块轴对齐矩形图块：<code>x_min, x_max, y_min, y_max, limiting_mag</code>。
+    边界和极限星等须为有限数，矩形须有正面积（x_min &lt; x_max，y_min &lt; y_max）。
+    换报失败时整份退回，照用上次成功的图块。
+  </p>
+  <div class="grid">
+    <div>
+      <h3>单批换报（替换该批全部图块，其余批次沿用）</h3>
+      <form method="post" action="/tiles/upload" enctype="multipart/form-data">
+        <label>在用批次
+          <select name="batch_id" required>
+            <option value="">— 选择批次 —</option>
+            {% for b in batches if b.status == 'active' %}
+            <option value="{{ b.id }}">{{ b.name }}（ID {{ b.id }}）</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>图块 CSV <input type="file" name="file" accept=".csv,text/csv" required></label>
+        <button type="submit">单批换报</button>
+      </form>
+    </div>
+    <div>
+      <h3>整份换报（以 CSV 重建全部图块）</h3>
+      <form method="post" action="/tiles/upload" enctype="multipart/form-data">
+        <label>图块 CSV（含 <code>batch</code> 列，填批次 ID 或名称）
+          <input type="file" name="file" accept=".csv,text/csv" required>
+        </label>
+        <button type="submit">整份换报</button>
+      </form>
+      <p class="hint">整份 CSV 未出现的在用批次视为未登记图块；已撤回批次不能出现在换报中。</p>
+    </div>
+  </div>
+  {% if tile_sets %}
+  <h3>换报记录（最近 10 次）</h3>
+  <table>
+    <tr><th>图块集</th><th>方式</th><th>文件</th><th>图块数</th><th>批次数</th><th>时间(UTC)</th></tr>
+    {% for ts in tile_sets %}
+    <tr>
+      <td>#{{ ts.id }}{{ '（现行）' if loop.first else '' }}</td>
+      <td>{{ '单批换报' if ts.mode == 'batch' else '整份换报' }}</td>
+      <td>{{ ts.filename or '—' }}</td>
+      <td>{{ ts.n_tiles }}</td>
+      <td>{{ ts.n_batches }}</td>
+      <td>{{ ts.created_at }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</section>
+
+<section class="card">
   <h2>批次（{{ batches|length }}）</h2>
   {% if batches %}
   <table>

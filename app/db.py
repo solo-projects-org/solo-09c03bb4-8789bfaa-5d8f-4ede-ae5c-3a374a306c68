@@ -76,6 +76,49 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   new_group_ids      TEXT NOT NULL   -- JSON: 重算产生的新分组 id
 );
 
+-- 图块换报：每次成功换报生成一个不可变图块集；核对记录引用具体图块集，
+-- 因此换报/撤回/核对交错时，每次核对都只使用其提交时刻的那一份已提交数据。
+CREATE TABLE IF NOT EXISTS tile_sets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at TEXT NOT NULL,
+  mode       TEXT NOT NULL,              -- batch（单批换报） | all（整份换报）
+  batch_id   INTEGER REFERENCES batches(id),  -- 单批换报的目标批次
+  filename   TEXT,
+  n_tiles    INTEGER NOT NULL,
+  n_batches  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tiles (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  tile_set_id  INTEGER NOT NULL REFERENCES tile_sets(id),
+  batch_id     INTEGER NOT NULL REFERENCES batches(id),
+  x_min        REAL NOT NULL,
+  x_max        REAL NOT NULL,
+  y_min        REAL NOT NULL,
+  y_max        REAL NOT NULL,
+  limiting_mag REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tiles_set_batch ON tiles(tile_set_id, batch_id);
+
+CREATE TABLE IF NOT EXISTS checks (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id      INTEGER NOT NULL REFERENCES groups(id),
+  batch_id      INTEGER NOT NULL REFERENCES batches(id),
+  tile_set_id   INTEGER REFERENCES tile_sets(id),  -- 无任何图块换报时为空
+  margin        REAL NOT NULL,
+  box_x_min     REAL NOT NULL,
+  box_x_max     REAL NOT NULL,
+  box_y_min     REAL NOT NULL,
+  box_y_max     REAL NOT NULL,
+  status        TEXT NOT NULL,          -- limit | pending | no_tiles | gap
+  limiting_mag  REAL,
+  obs_in_box    INTEGER NOT NULL DEFAULT 0,
+  uncovered_pct REAL,
+  detail        TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_checks_group ON checks(group_id);
+
 CREATE TABLE IF NOT EXISTS publications (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   publish_no TEXT NOT NULL UNIQUE,

@@ -28,14 +28,35 @@ echo "4) 上传 夜5（新批次，下次核查才纳入）并再次核查"
 curl -s -D - -o /dev/null -F "name=夜5" -F "file=@demo/batch5.csv" "$BASE/batches" | grep -i '^location' | show
 curl -s -D - -o /dev/null -X POST -d "radius=3.0&mag_threshold=0.5" "$BASE/review" | grep -i '^location' | show
 
-echo "5) 编号发布现行名单"
+group_id_by_range() {  # 在首页现行分组表里按星等极差找组 id
+  curl -s "$BASE/" | python3 -c "import sys, re
+html = sys.stdin.read()
+m = re.search(r'<td>G[0-9]{4}</td>.*?0\\.1000.*?/groups/(\\d+)', html, re.S)
+print(m.group(1) if m else '')"
+}
+GID="$(group_id_by_range)"
+if [ -z "$GID" ]; then echo "  未找到 x≈50 的稳定组，跳过图块演示"; exit 1; fi
+
+echo "5) 图块换报与核对（针对 x≈50 的稳定组，用未归入该组的 夜4）"
+curl -s -D - -o /dev/null -F "batch_id=4" -F "file=@demo/tiles_night4_full.csv" "$BASE/tiles/upload" | grep -i '^location' | show
+curl -s -D - -o /dev/null -X POST -d "batch_id=4&margin=1.0" "$BASE/groups/$GID/checks" | grep -i '^location' | show
+echo "   换报成有缺口的图块，再核对（应说明覆盖有缺口，不给极限）"
+curl -s -D - -o /dev/null -F "batch_id=4" -F "file=@demo/tiles_night4_gap.csv" "$BASE/tiles/upload" | grep -i '^location' | show
+curl -s -D - -o /dev/null -X POST -d "batch_id=4&margin=1.0" "$BASE/groups/$GID/checks" | grep -i '^location' | show
+echo "   整份换报（含 batch 列，同时登记 夜4/夜5），再核对 夜4 与 夜5"
+curl -s -D - -o /dev/null -F "file=@demo/tiles_all.csv" "$BASE/tiles/upload" | grep -i '^location' | show
+curl -s -D - -o /dev/null -X POST -d "batch_id=4&margin=1.0" "$BASE/groups/$GID/checks" | grep -i '^location' | show
+curl -s -D - -o /dev/null -X POST -d "batch_id=5&margin=1.0" "$BASE/groups/$GID/checks" | grep -i '^location' | show
+
+echo "6) 编号发布现行名单"
 curl -s -D - -o /dev/null -X POST "$BASE/publish" | grep -i '^location' | show
 
-echo "6) 撤回 批次3（按原参数只重算其原来所在的各组）"
+echo "7) 撤回 批次3（按原参数只重算其原来所在的各组；之后不能再对批次3核对）"
 curl -s -D - -o /dev/null -X POST "$BASE/batches/3/withdraw" | grep -i '^location' | show
 
-echo "7) 再次发布（对比 PUB-0001 / PUB-0002）"
+echo "8) 再次发布（对比 PUB-0001 / PUB-0002）"
 curl -s -D - -o /dev/null -X POST "$BASE/publish" | grep -i '^location' | show
 
 echo
 echo "打开 $BASE 查看网页；发布快照见 $BASE/publications/PUB-0001 与 /PUB-0002"
+echo "稳定组详情（历史核对记录）：$BASE/groups/$GID"

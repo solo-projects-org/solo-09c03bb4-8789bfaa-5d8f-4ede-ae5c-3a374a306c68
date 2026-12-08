@@ -1,7 +1,10 @@
-"""核心业务：CSV 校验、跨批分组（连通分量）、核查、撤回重算、发布快照。"""
+"""核心业务：CSV 校验、跨批分组（连通分量）、核查、撤回重算、发布快照、
+图块换报与未检出极限核对。"""
 import csv
 import io
 import json
+import math
+import re
 from collections import Counter
 from datetime import datetime
 
@@ -295,3 +298,330 @@ def publish(conn):
         [(pid, g["id"], g["group_no"], g["n_obs"], g["n_batches"], g["mag_range"])
          for g in selected])
     return no, len(selected)
+
+
+# ---------------------------------------------------------------- 图块换报
+
+# 图块 CSV 每行：同坐标系下轴对齐矩形四边 + 该图块极限星等。
+# 整份换报另需 batch 列（批次 id 或批次名称），指明图块属于哪个在用批次。
+TILE_COLUMN_ALIASES = {
+    "x_min": {"x_min", "xmin", "min_x"},
+    "x_max": {"x_max", "xmax", "max_x"},
+    "y_min": {"y_min", "ymin", "min_y"},
+    "y_max": {"y_max", "ymax", "max_y"},
+    "limiting_mag": {"limiting_mag", "limmag", "mag_limit", "limit_mag", "mag"},
+    "batch": {"batch", "batch_id", "batch_name"},
+}
+TILE_REQUIRED = ["x_min", "x_max", "y_min", "y_max", "limiting_mag"]
+
+
+def parse_tile_csv(text, require_batch):
+    """校验图块 CSV，返回 (rows, errors)。任何错误整份换报退回。
+    rows 含行号与可选 batch_key；数值须为有限数，矩形须有正面积。"""
+    try:
+        records = list(csv.reader(io.StringIO(text)))
+    except csv.Error as exc:
+        return None, [f"CSV 解析失败：{exc}"]
+    records = [r for r in records if any((c or "").strip() for c in r)]
+    if not records:
+        return None, ["CSV 文件为空"]
+
+    header = [(h or "").strip().lower() for h in records[0]]
+    col = {}
+    for field, aliases in TILE_COLUMN_ALIASES.items():
+        for i, h in enumerate(header):
+            if h in aliases:
+                col[field] = i
+                break
+    required = TILE_REQUIRED + (["batch"] if require_batch else [])
+    missing = [f for f in required if f not in col]
+    if missing:
+        cols = "x_min, x_max, y_min, y_max, limiting_mag" + (
+            "，以及 batch（批次 id 或名称）" if require_batch else "")
+        return None, ["缺少必需列：" + "、".join(missing) + f"（需要列：{cols}）"]
+
+    errors, rows = [], []
+    for ln, rec in enumerate(records[1:], start=2):
+        if len(rec) != len(header):
+            errors.append(f"第{ln}行：字段数 {len(rec)} 与表头 {len(header)} 不一致")
+            continue
+        val = {f: (rec[i] or "").strip() for f, i in col.items()}
+        empty = [f for f in required if val[f] == ""]
+        if empty:
+            errors.append(f"第{ln}行：缺字段 {'、'.join(empty)}")
+            continue
+        nums = {}
+        bad = []
+        for f in TILE_REQUIRED:
+            try:
+                v = float(val[f])
+            except ValueError:
+                bad.append(f"{f}={val[f]!r}")
+                continue
+            if not math.isfinite(v):
+                bad.append(f"{f}={val[f]!r}（不是有限数）")
+                continue
+            nums[f] = v
+        if bad:
+            errors.append(f"第{ln}行：数值非法（{'、'.join(bad)}）")
+            continue
+        if nums["x_min"] >= nums["x_max"] or nums["y_min"] >= nums["y_max"]:
+            errors.append(
+                f"第{ln}行：矩形没有正面积（x {nums['x_min']}→{nums['x_max']}，"
+                f"y {nums['y_min']}→{nums['y_max']}）")
+            continue
+        rows.append({
+            "ln": ln,
+            "batch_key": val.get("batch") if require_batch else None,
+            **nums,
+        })
+    if errors:
+        return None, errors
+    if not rows:
+        return None, ["没有数据行"]
+    return rows, []
+
+
+def _resolve_active_batch(conn, key):
+    """把整份换报中的 batch 值（批次 id 或名称）解析为在用批次 id。"""
+    key = (key or "").strip()
+    active = conn.execute(
+        "SELECT id, name FROM batches WHERE status='active' ORDER BY id").fetchall()
+    hits = set()
+    if re.fullmatch(r"[0-9]+", key):
+        hits |= {b["id"] for b in active if b["id"] == int(key)}
+    hits |= {b["id"] for b in active if b["name"] == key}
+    if len(hits) == 1:
+        return next(iter(hits))
+    if len(hits) > 1:
+        raise ValueError(f"批次标识「{key}」有歧义（同时匹配多个在用批次）")
+    all_batches = conn.execute("SELECT id, name, status FROM batches").fetchall()
+    hit_any = [b for b in all_batches
+               if (re.fullmatch(r"[0-9]+", key) and b["id"] == int(key)) or b["name"] == key]
+    if hit_any:
+        raise ValueError(f"批次「{key}」已撤回，不能换报图块")
+    raise ValueError(f"批次「{key}」不存在或不是在用批次")
+
+
+def create_tile_set(conn, mode, batch_id, filename, text, now):
+    """成功换报生成新的不可变图块集；失败抛出 ValueError，上一份成功图块集保持现行。
+    单批换报：该批图块整体替换成新行，其余批次的图块原样沿用。
+    整份换报：以 CSV 行重建全部图块；未出现的在用批次即未登记图块。"""
+    if mode not in ("batch", "all"):
+        raise ValueError("未知换报方式")
+
+    if mode == "batch":
+        batch = conn.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+        if batch is None:
+            raise ValueError(f"批次 {batch_id} 不存在")
+        if batch["status"] != "active":
+            raise ValueError(f"批次「{batch['name']}」已撤回，不能换报图块")
+        rows, errors = parse_tile_csv(text, require_batch=False)
+        if errors:
+            raise ValueError(format_errors(errors))
+        for r in rows:
+            r["batch_id"] = batch["id"]
+    else:
+        rows, errors = parse_tile_csv(text, require_batch=True)
+        if errors:
+            raise ValueError(format_errors(errors))
+        for r in rows:
+            try:
+                r["batch_id"] = _resolve_active_batch(conn, r["batch_key"])
+            except ValueError as exc:
+                raise ValueError(f"第{r['ln']}行：{exc}")
+
+    cur = conn.execute(
+        """INSERT INTO tile_sets(created_at, mode, batch_id, filename, n_tiles, n_batches)
+           VALUES (?,?,?,?,?,?)""",
+        (now, mode, batch_id if mode == "batch" else None, filename,
+         len(rows), len({r["batch_id"] for r in rows})))
+    set_id = cur.lastrowid
+
+    if mode == "batch":
+        prev = conn.execute(
+            "SELECT id FROM tile_sets ORDER BY id DESC LIMIT 1 OFFSET 1").fetchone()
+        if prev is not None:
+            old = conn.execute(
+                """SELECT t.* FROM tiles t
+                   JOIN batches b ON b.id = t.batch_id
+                   WHERE t.tile_set_id=? AND t.batch_id<>? AND b.status='active'""",
+                (prev["id"], batch_id)).fetchall()
+            conn.executemany(
+                """INSERT INTO tiles(tile_set_id, batch_id, x_min, x_max,
+                                     y_min, y_max, limiting_mag)
+                   VALUES (?,?,?,?,?,?,?)""",
+                [(set_id, t["batch_id"], t["x_min"], t["x_max"], t["y_min"],
+                  t["y_max"], t["limiting_mag"]) for t in old])
+
+    conn.executemany(
+        """INSERT INTO tiles(tile_set_id, batch_id, x_min, x_max,
+                             y_min, y_max, limiting_mag)
+           VALUES (?,?,?,?,?,?,?)""",
+        [(set_id, r["batch_id"], r["x_min"], r["x_max"], r["y_min"],
+          r["y_max"], r["limiting_mag"]) for r in rows])
+
+    total = conn.execute("SELECT COUNT(*) c FROM tiles WHERE tile_set_id=?",
+                         (set_id,)).fetchone()["c"]
+    n_batches = conn.execute(
+        "SELECT COUNT(DISTINCT batch_id) c FROM tiles WHERE tile_set_id=?",
+        (set_id,)).fetchone()["c"]
+    conn.execute("UPDATE tile_sets SET n_tiles=?, n_batches=? WHERE id=?",
+                 (total, n_batches, set_id))
+    return {"id": set_id, "n_tiles": total, "n_batches": n_batches,
+            "n_new_rows": len(rows), "mode": mode}
+
+
+# ---------------------------------------------------------------- 未检出极限核对
+
+def _coverage(tiles, box):
+    """精确判定轴对齐图块并集是否铺满核对框，并给出极限星等。
+    重叠处取覆盖该点的最大极限星等，再取全框所有格子的最小值。
+    用所有矩形边坐标切分网格，每个格子的中点必然整体在/不在同一组图块内。"""
+    clipped = []
+    for t in tiles:
+        x0, x1 = max(box["x_min"], t["x_min"]), min(box["x_max"], t["x_max"])
+        y0, y1 = max(box["y_min"], t["y_min"]), min(box["y_max"], t["y_max"])
+        if x0 < x1 and y0 < y1:  # 只保留与核对框有正面积交集的部分
+            clipped.append((x0, x1, y0, y1, t["limiting_mag"]))
+
+    xs = sorted({box["x_min"], box["x_max"]} | {c[0] for c in clipped} | {c[1] for c in clipped})
+    ys = sorted({box["y_min"], box["y_max"]} | {c[2] for c in clipped} | {c[3] for c in clipped})
+    total = (box["x_max"] - box["x_min"]) * (box["y_max"] - box["y_min"])
+
+    uncovered = 0.0
+    uncovered_rects = []
+    limits = []
+    for i in range(len(xs) - 1):
+        x0, x1 = xs[i], xs[i + 1]
+        cx = (x0 + x1) / 2
+        for j in range(len(ys) - 1):
+            y0, y1 = ys[j], ys[j + 1]
+            cy = (y0 + y1) / 2
+            mags = [c[4] for c in clipped
+                    if c[0] <= cx <= c[1] and c[2] <= cy <= c[3]]
+            area = (x1 - x0) * (y1 - y0)
+            if mags:
+                limits.append(max(mags))
+            else:
+                uncovered += area
+                uncovered_rects.append((x0, x1, y0, y1, area))
+
+    limit = min(limits) if limits and not uncovered else None
+    gap = None
+    if uncovered_rects:
+        worst = max(uncovered_rects, key=lambda r: r[4])
+        gx = (worst[0] + worst[1]) / 2
+        gy = (worst[2] + worst[3]) / 2
+        gap = {
+            "pct": uncovered / total * 100,
+            "point": (gx, gy),
+            "rect": (min(r[0] for r in uncovered_rects), max(r[1] for r in uncovered_rects),
+                     min(r[2] for r in uncovered_rects), max(r[3] for r in uncovered_rects)),
+        }
+    return {"covered": not uncovered_rects, "limit": limit,
+            "uncovered_pct": uncovered / total * 100, "gap": gap}
+
+
+def _fmt(v):
+    return f"{v:.6g}"
+
+
+def run_check(conn, group_id, batch_id, margin):
+    """对现行组做一次未检出核对。全部读写在同一事务快照内完成；
+    结果行固化本次所用的图块集与核对框，此后换报/撤回不会改写它。"""
+    if not math.isfinite(margin) or margin <= 0:
+        raise ValueError("余量必须是大于 0 的有限数")
+
+    g = conn.execute("SELECT * FROM groups WHERE id=? AND active=1",
+                     (group_id,)).fetchone()
+    if g is None:
+        raise ValueError(f"组 {group_id} 不在现行名单，不能核对")
+    batch = conn.execute("SELECT * FROM batches WHERE id=?", (batch_id,)).fetchone()
+    if batch is None:
+        raise ValueError(f"批次 {batch_id} 不存在")
+    if batch["status"] != "active":
+        raise ValueError(f"批次「{batch['name']}」已撤回，退出核对")
+    in_group = conn.execute(
+        """SELECT COUNT(DISTINCT o.batch_id) c FROM group_members gm
+           JOIN observations o ON o.id = gm.observation_id
+           WHERE gm.group_id=? AND o.batch_id=?""", (group_id, batch_id)).fetchone()["c"]
+    if in_group:
+        raise ValueError(f"批次「{batch['name']}」已有观测归入本组，不能作为未检出核对批次")
+
+    members = conn.execute(
+        """SELECT o.x, o.y FROM group_members gm
+           JOIN observations o ON o.id = gm.observation_id
+           WHERE gm.group_id=?""", (group_id,)).fetchall()
+    box = {
+        "x_min": min(m["x"] for m in members) - margin,
+        "x_max": max(m["x"] for m in members) + margin,
+        "y_min": min(m["y"] for m in members) - margin,
+        "y_max": max(m["y"] for m in members) + margin,
+    }
+
+    obs = conn.execute(
+        "SELECT row_no, x, y FROM observations WHERE batch_id=? ORDER BY row_no",
+        (batch_id,)).fetchall()
+    inside = [o for o in obs
+              if box["x_min"] <= o["x"] <= box["x_max"]
+              and box["y_min"] <= o["y"] <= box["y_max"]]
+
+    set_row = conn.execute(
+        "SELECT id FROM tile_sets ORDER BY id DESC LIMIT 1").fetchone()
+    tile_set_id = set_row["id"] if set_row else None
+    tiles = []
+    if tile_set_id is not None:
+        tiles = conn.execute(
+            "SELECT * FROM tiles WHERE tile_set_id=? AND batch_id=?",
+            (tile_set_id, batch_id)).fetchall()
+
+    uncovered_pct = None
+    if inside:
+        status = "pending"
+        limit = None
+        shown = "、".join(f"第{o['row_no']}行({_fmt(o['x'])}, {_fmt(o['y'])})"
+                         for o in inside[:5])
+        more = f" 等 {len(inside)} 条" if len(inside) > 5 else ""
+        detail = (f"待核对：核对框内或框边有该批 {len(inside)} 条原始观测"
+                  f"（{shown}{more}），不能给出未检出极限")
+    elif tile_set_id is None:
+        status = "no_tiles"
+        limit = None
+        detail = "未登记图块：尚未提交过任何图块换报，不能给出未检出极限"
+    elif not tiles:
+        status = "no_tiles"
+        limit = None
+        detail = f"未登记图块：现行图块集 #{tile_set_id} 未登记该批图块"
+    else:
+        cov = _coverage([dict(t) for t in tiles], box)
+        if cov["covered"]:
+            status = "limit"
+            limit = cov["limit"]
+            detail = (f"核对框由现行图块集 #{tile_set_id} 的 {len(tiles)} 块图块铺满；"
+                      f"重叠处取最大极限星等，全框取最小值 = {_fmt(limit)}")
+        else:
+            status = "gap"
+            limit = None
+            uncovered_pct = cov["uncovered_pct"]
+            gap = cov["gap"]
+            detail = (f"覆盖有缺口：核对框约 {_fmt(uncovered_pct)}% 面积无图块覆盖"
+                      f"（示例 x={_fmt(gap['point'][0])}, y={_fmt(gap['point'][1])}；"
+                      f"缺口范围 x∈[{_fmt(gap['rect'][0])}, {_fmt(gap['rect'][1])}]，"
+                      f"y∈[{_fmt(gap['rect'][2])}, {_fmt(gap['rect'][3])}]），"
+                      "不能给出未检出极限")
+
+    cur = conn.execute(
+        """INSERT INTO checks(group_id, batch_id, tile_set_id, margin,
+                               box_x_min, box_x_max, box_y_min, box_y_max,
+                               status, limiting_mag, obs_in_box, uncovered_pct,
+                               detail, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (group_id, batch_id, tile_set_id, margin,
+         box["x_min"], box["x_max"], box["y_min"], box["y_max"],
+         status, limit, len(inside), uncovered_pct, detail, db.utcnow()))
+    return {
+        "id": cur.lastrowid, "status": status, "limiting_mag": limit,
+        "detail": detail, "batch_name": batch["name"],
+        "tile_set_id": tile_set_id, "obs_in_box": len(inside),
+    }

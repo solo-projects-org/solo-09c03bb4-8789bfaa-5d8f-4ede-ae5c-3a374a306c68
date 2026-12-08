@@ -24,7 +24,7 @@ th, td { border: 1px solid #e5e7eb; padding: 6px 8px; text-align: left; }
 th { background: #f3f4f6; }
 table.kv th { width: 140px; }
 label { display: block; margin: 8px 0; font-size: 13px; }
-input[type=text], input[type=number], input[type=file] {
+input[type=text], input[type=number], input[type=file], select {
   padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 5px; font-size: 13px;
 }
 button {
